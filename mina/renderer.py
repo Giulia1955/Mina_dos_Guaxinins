@@ -76,9 +76,9 @@ def _camera_ray(x: int, y: int, camera: CameraState) -> tuple[float, ...] | None
 	forward = tuple(component / forward_length for component in forward)
 	right = (math.cos(yaw), 0.0, -math.sin(yaw))
 	up = (
-		forward[1] * right[2] - forward[2] * right[1],
-		forward[2] * right[0] - forward[0] * right[2],
-		forward[0] * right[1] - forward[1] * right[0],
+		right[1] * forward[2] - right[2] * forward[1],
+		right[2] * forward[0] - right[0] * forward[2],
+		right[0] * forward[1] - right[1] * forward[0],
 	)
 	ndc_x = 2.0 * x / camera.viewport_width - 1.0
 	ndc_y = 1.0 - 2.0 * y / camera.viewport_height
@@ -115,6 +115,19 @@ def screen_to_cell(
 		return None
 	coordinate = (row, column)
 	return None if coordinate in ROCK_COORDINATES else coordinate
+
+
+def _selected_cell_outline(
+	state: GameState, selected_cell: tuple[int, int] | None
+) -> tuple[tuple[int, int], tuple[float, float, float]] | None:
+	if (
+		selected_cell is None
+		or selected_cell not in state.board
+		or state.board[selected_cell].kind == CellKind.ROCK
+		or not 0 <= state.current_player_index < len(state.players)
+	):
+		return None
+	return selected_cell, state.players[state.current_player_index].color
 
 
 def _stone_texture(seed: int) -> bytes:
@@ -247,7 +260,12 @@ class Renderer:
 			camera.zoom(1 if event.button == 4 else -1)
 		return None
 
-	def render(self, state: GameState, camera: CameraState) -> None:
+	def render(
+		self,
+		state: GameState,
+		camera: CameraState,
+		selected_cell: tuple[int, int] | None = None,
+	) -> None:
 		"""Render cave, board, discovered objects, lighting, and avatars."""
 		if (camera.viewport_width, camera.viewport_height) != (self.width, self.height):
 			camera.viewport_width = self.width
@@ -268,7 +286,7 @@ class Renderer:
 		GLU.gluLookAt(*position, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
 		self._configure_point_lights(state)
 		self._draw_cave(camera)
-		self._draw_board(state)
+		self._draw_board(state, selected_cell)
 		self._draw_discovered_items(state)
 		self._draw_avatars(state)
 		self._draw_fireflies()
@@ -374,7 +392,9 @@ class Renderer:
 		for x, z in self._crystals:
 			self._draw_crystal(x, 0.0, z, 0.45)
 
-	def _draw_board(self, state: GameState) -> None:
+	def _draw_board(
+		self, state: GameState, selected_cell: tuple[int, int] | None = None
+	) -> None:
 		GL.glEnable(GL.GL_TEXTURE_2D)
 		GL.glBindTexture(GL.GL_TEXTURE_2D, self._floor_texture)
 		lantern_positions = [
@@ -404,6 +424,11 @@ class Renderer:
 				if player is not None:
 					self._draw_cell_outline(center_x, center_z, player.color)
 		GL.glDisable(GL.GL_TEXTURE_2D)
+		selection_outline = _selected_cell_outline(state, selected_cell)
+		if selection_outline is not None:
+			coordinate, color = selection_outline
+			center_x, center_z = self._cell_center(coordinate)
+			self._draw_cell_outline(center_x, center_z, color)
 
 	def _draw_discovered_items(self, state: GameState) -> None:
 		for coordinate, cell in state.board.items():
