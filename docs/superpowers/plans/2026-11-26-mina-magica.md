@@ -38,6 +38,7 @@
 - `tests/test_rules.py` — deterministic board and gameplay tests.
 - `tests/test_history.py` — persistence and ranking tests.
 - `tests/test_imports.py` — verifies all modules import without opening a display.
+- `tests/test_app.py` — verifies the app loop opens an OpenGL display and exits on `pygame.QUIT`.
 - `tests/test_renderer_math.py` — camera bounds and grid-coordinate math without an OpenGL context.
 - `tests/test_ui.py` — menu/input state transitions using injected events.
 
@@ -47,11 +48,11 @@
 
 **Interfaces:** `Main.py` calls `mina.app.run()`. Keep the initial `mina.app.run()` implementation as a minimal Pygame OpenGL window that exits cleanly on window close. Declare `pygame>=2.5`, `PyOpenGL>=3.1.7`, and `pytest>=8.0` in `requirements.txt`.
 
-- [ ] **Step 1: Create package and dependency files.** Add the files listed above with module docstrings, `requirements.txt`, and a README command `python Main.py`.
-- [ ] **Step 2: Add an entry-point smoke test.** Create `tests/test_imports.py` that imports `mina.model`, `mina.rules`, `mina.history`, `mina.renderer`, `mina.ui`, and `mina.app`; assert each import succeeds without opening a window.
-- [ ] **Step 3: Run the smoke test.** Run `pytest -q tests/test_imports.py`; expected: imports pass and no SDL window opens.
-- [ ] **Step 4: Add the minimal window loop.** In `mina.app.run()`, initialize Pygame, create a double-buffered OpenGL window, process `pygame.QUIT`, and call `pygame.quit()` on exit. Keep window creation inside `run()` so imports remain headless-safe.
-- [ ] **Step 5: Install and validate app startup.** Install dependencies from `requirements.txt`; run `python -m compileall -q Main.py mina tests`, then launch `python Main.py` in a graphical desktop and close the window; expected: window opens and exits without traceback.
+- [ ] **Step 1: Create the package skeleton and dependency file.** Add the listed empty modules/tests package, a `requirements.txt` with the declared versions, and a README containing `python Main.py`; install the dependencies before running Python tests.
+- [ ] **Step 2: Write the failing event-loop test.** In `tests/test_app.py`, import `mina.app`, monkeypatch Pygame initialization/display/event/clock/quit calls, feed one `pygame.QUIT` event, call `app.run()`, and assert the display mode included `pygame.OPENGL | pygame.DOUBLEBUF` and `pygame.quit()` was called. Also create `tests/test_imports.py` to import all six modules without opening a display.
+- [ ] **Step 3: Verify RED.** Run `pytest -q tests/test_app.py`; expected: the test fails because `mina.app.run` is not implemented. Run `pytest -q tests/test_imports.py`; expected: imports pass without creating a window.
+- [ ] **Step 4: Implement the minimal window loop.** In `mina.app.run()`, initialize Pygame, create a double-buffered OpenGL window, process `pygame.QUIT`, and call `pygame.quit()` on exit. Keep window creation inside `run()` so imports remain headless-safe. Make `Main.py` call `mina.app.run()` only under the main guard.
+- [ ] **Step 5: Verify GREEN and startup.** Run `pytest -q tests/test_app.py tests/test_imports.py`; expected: all tests pass. Run `python -m compileall -q Main.py mina tests`, then launch `python Main.py` in a graphical desktop and close the window; expected: window opens and exits without traceback.
 
 ## Task 2: Model state and generate valid boards
 
