@@ -62,3 +62,12 @@ class GameState:
 	@property
 	def discovered_count(self) -> int:
 		return sum(cell.visited_by is not None for cell in self.board.values())
+
+
+@dataclass(frozen=True)
+class MoveResult:
+	player_id: int
+	destination: Coordinate
+	message: str
+	score_delta: int
+	finished: bool

@@ -1,7 +1,17 @@
 import random
+from collections import deque
 from collections.abc import Sequence
 
-from mina.model import Cell, CellKind, Coordinate, Difficulty, GameState, Player, TrapKind
+from mina.model import (
+	Cell,
+	CellKind,
+	Coordinate,
+	Difficulty,
+	GameState,
+	MoveResult,
+	Player,
+	TrapKind,
+)
 
 
 _ROCK_COORDINATES: frozenset[Coordinate] = frozenset(
@@ -136,4 +146,174 @@ def start_game(
 		players=players,
 		board=generate_board(difficulty, rng),
 		difficulty=difficulty,
+	)
+
+
+def reachable_moves(state: GameState) -> set[Coordinate]:
+	"""Return unexplored active cells reachable through revealed paths."""
+	if state.finished or not state.players:
+		return set()
+
+	player = state.players[state.current_player_index]
+	frontier: set[Coordinate] = set()
+	queue: deque[Coordinate] = deque()
+	position = player.position
+
+	if position in state.board:
+		cell = state.board[position]
+		if cell.kind is not CellKind.ROCK and cell.revealed:
+			queue.append(position)
+	else:
+		for dx, dy in _ORTHOGONAL_OFFSETS:
+			adjacent = (position[0] + dx, position[1] + dy)
+			cell = state.board.get(adjacent)
+			if cell is None or cell.kind is CellKind.ROCK:
+				continue
+			if cell.revealed:
+				queue.append(adjacent)
+			elif cell.visited_by is None:
+				frontier.add(adjacent)
+
+	seen: set[Coordinate] = set()
+	while queue:
+		coordinate = queue.popleft()
+		if coordinate in seen:
+			continue
+		seen.add(coordinate)
+		for dx, dy in _ORTHOGONAL_OFFSETS:
+			adjacent = (coordinate[0] + dx, coordinate[1] + dy)
+			cell = state.board.get(adjacent)
+			if cell is None or cell.kind is CellKind.ROCK:
+				continue
+			if cell.visited_by is None:
+				frontier.add(adjacent)
+			if cell.revealed:
+				queue.append(adjacent)
+
+	return frontier
+
+
+def _apply_trap(
+	player: Player, trap: TrapKind, rng: random.Random
+) -> str:
+	if trap is TrapKind.THIEF:
+		percentage = rng.randint(10, 50)
+		loss = player.score * percentage // 100
+		player.score -= loss
+		return f"The thief steals {percentage}% ({loss} carats)."
+	if trap is TrapKind.WEB:
+		player.skip_turns += 1
+		return "A web catches you; you will lose your next turn."
+	if trap is TrapKind.LAVA:
+		player.score = 0
+		player.carried_diamonds.clear()
+		return "Lava melts your carried diamonds and resets your score."
+
+	units: list[tuple[str, int | None]] = [
+		("diamond", index) for index in range(len(player.carried_diamonds))
+	]
+	units.extend(("lantern", None) for _ in range(player.lanterns))
+	removed_count = (len(units) + 1) // 2
+	removed = rng.sample(units, removed_count)
+	removed_diamond_indices = {
+		index for kind, index in removed if kind == "diamond" and index is not None
+	}
+	removed_lantern_count = sum(kind == "lantern" for kind, _ in removed)
+	removed_diamond_value = sum(
+		value
+		for index, value in enumerate(player.carried_diamonds)
+		if index in removed_diamond_indices
+	)
+	player.carried_diamonds = [
+		value
+		for index, value in enumerate(player.carried_diamonds)
+		if index not in removed_diamond_indices
+	]
+	player.lanterns -= removed_lantern_count
+	player.score = max(0, player.score - removed_diamond_value)
+	return (
+		f"The giant raccoon takes {removed_count} carried item(s), "
+		f"including {removed_diamond_value} carats."
+	)
+
+
+def _finish_message(state: GameState) -> str:
+	best_score = max(player.score for player in state.players)
+	winners = [player.name for player in state.players if player.score == best_score]
+	if len(winners) > 1:
+		return f"Tie: {', '.join(winners)} finish with {best_score} carats."
+	return f"Winner: {winners[0]} with {best_score} carats."
+
+
+def play_turn(
+	state: GameState,
+	destination: Coordinate,
+	rng: random.Random | None = None,
+) -> MoveResult:
+	"""Reveal one legal cell, apply its effect, then advance scheduled turns."""
+	if state.finished:
+		raise ValueError("The game is already finished.")
+	if not state.players:
+		raise ValueError("A game requires at least one player.")
+	if destination not in reachable_moves(state):
+		raise ValueError("Destination is not a reachable unexplored cell.")
+
+	generator = rng if rng is not None else random.Random()
+	player = state.players[state.current_player_index]
+	cell = state.board[destination]
+	score_before = player.score
+	cell.revealed = True
+	cell.visited_by = player.player_id
+	player.position = destination
+
+	if cell.kind is CellKind.DIAMOND and isinstance(cell.payload, int):
+		player.carried_diamonds.append(cell.payload)
+		player.score += cell.payload
+		message = f"A diamond worth {cell.payload} carats!"
+	elif cell.kind is CellKind.CLUE:
+		player.score += 3
+		message = "A clue points to a nearby diamond (+3 carats)."
+	elif cell.kind is CellKind.LANTERN:
+		player.lanterns += 1
+		message = "You found a lantern."
+	elif cell.kind is CellKind.TRAP and isinstance(cell.payload, TrapKind):
+		message = _apply_trap(player, cell.payload, generator)
+	else:
+		message = "The cell is empty."
+
+	state.turn_count += 1
+	state.current_player_index = (state.current_player_index + 1) % len(state.players)
+	active_cell_count = sum(
+		cell.kind is not CellKind.ROCK for cell in state.board.values()
+	)
+	visited_active_count = sum(
+		cell.kind is not CellKind.ROCK and cell.visited_by is not None
+		for cell in state.board.values()
+	)
+	state.finished = visited_active_count >= active_cell_count
+
+	if not state.finished:
+		skipped_players: list[str] = []
+		while state.players[state.current_player_index].skip_turns > 0:
+			skipped = state.players[state.current_player_index]
+			skipped.skip_turns -= 1
+			state.turn_count += 1
+			skipped_players.append(skipped.name)
+			state.current_player_index = (
+				state.current_player_index + 1
+			) % len(state.players)
+		if skipped_players:
+			message += " " + " ".join(
+				f"{name} loses a turn to the web." for name in skipped_players
+			)
+
+	if state.finished:
+		message += " " + _finish_message(state)
+	state.event_message = message
+	return MoveResult(
+		player_id=player.player_id,
+		destination=destination,
+		message=message,
+		score_delta=player.score - score_before,
+		finished=state.finished,
 	)
