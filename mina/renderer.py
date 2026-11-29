@@ -160,6 +160,8 @@ class Renderer:
 		self.width = max(1, width)
 		self.height = max(1, height)
 		self._textures: list[int] = []
+		self._overlay_textures: dict[tuple[str, int, tuple[int, int, int]], tuple[int, int, int]] = {}
+		self._overlay_matrix_modes: list[int] = []
 		self._drag_origin: tuple[int, int] | None = None
 		self._drag_last: tuple[int, int] | None = None
 		self._dragged = False
@@ -290,6 +292,133 @@ class Renderer:
 		self._draw_discovered_items(state)
 		self._draw_avatars(state)
 		self._draw_fireflies()
+
+	def begin_overlay(self) -> None:
+		"""Enter pixel-space drawing while preserving the 3D renderer's GL state."""
+		self._overlay_matrix_modes.append(int(GL.glGetIntegerv(GL.GL_MATRIX_MODE)))
+		GL.glPushAttrib(GL.GL_ALL_ATTRIB_BITS)
+		GL.glDisable(GL.GL_DEPTH_TEST)
+		GL.glDisable(GL.GL_LIGHTING)
+		GL.glDisable(GL.GL_CULL_FACE)
+		GL.glEnable(GL.GL_BLEND)
+		GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+		GL.glViewport(0, 0, self.width, self.height)
+		GL.glMatrixMode(GL.GL_PROJECTION)
+		GL.glPushMatrix()
+		GL.glLoadIdentity()
+		GL.glOrtho(0, self.width, self.height, 0, -1, 1)
+		GL.glMatrixMode(GL.GL_MODELVIEW)
+		GL.glPushMatrix()
+		GL.glLoadIdentity()
+
+	def end_overlay(self) -> None:
+		"""Restore the matrix stacks, matrix mode, and attributes saved by begin."""
+		if not self._overlay_matrix_modes:
+			return
+		previous_mode = self._overlay_matrix_modes.pop()
+		GL.glMatrixMode(GL.GL_MODELVIEW)
+		GL.glPopMatrix()
+		GL.glMatrixMode(GL.GL_PROJECTION)
+		GL.glPopMatrix()
+		GL.glMatrixMode(previous_mode)
+		GL.glPopAttrib()
+
+	def draw_panel(
+		self,
+		rect: tuple[int, int, int, int],
+		color: tuple[float, float, float, float],
+	) -> None:
+		"""Draw a translucent panel in pixel coordinates during an overlay pass."""
+		left, top, width, height = rect
+		GL.glDisable(GL.GL_TEXTURE_2D)
+		GL.glColor4f(*color)
+		GL.glBegin(GL.GL_QUADS)
+		GL.glVertex2f(left, top)
+		GL.glVertex2f(left + width, top)
+		GL.glVertex2f(left + width, top + height)
+		GL.glVertex2f(left, top + height)
+		GL.glEnd()
+
+	def draw_button(
+		self,
+		label: str,
+		rect: tuple[int, int, int, int],
+		selected: bool = False,
+		disabled: bool = False,
+	) -> None:
+		"""Draw a readable menu button with a selected-state border."""
+		left, top, width, height = rect
+		background = (0.13, 0.21, 0.34, 0.94) if selected else (0.07, 0.11, 0.2, 0.91)
+		if disabled:
+			background = (0.08, 0.09, 0.12, 0.8)
+		self.draw_panel(rect, background)
+		GL.glDisable(GL.GL_TEXTURE_2D)
+		GL.glColor4f(*(0.46, 0.8, 1.0, 0.95) if selected else (0.31, 0.4, 0.56, 0.8))
+		GL.glLineWidth(1.5 if selected else 1.0)
+		GL.glBegin(GL.GL_LINE_LOOP)
+		GL.glVertex2f(left, top)
+		GL.glVertex2f(left + width, top)
+		GL.glVertex2f(left + width, top + height)
+		GL.glVertex2f(left, top + height)
+		GL.glEnd()
+		text_color = (0.52, 0.56, 0.62) if disabled else (0.92, 0.95, 1.0)
+		self.draw_text(label, left + width / 2, top + height / 2, 16, text_color, align="center")
+
+	def draw_text(
+		self,
+		text: str,
+		x: int | float,
+		y: int | float,
+		size: int,
+		color: tuple[float, float, float],
+		align: str = "left",
+	) -> None:
+		"""Draw cached Pygame text as a textured quad in pixel coordinates."""
+		if not text:
+			return
+		if not pygame.font.get_init():
+			pygame.font.init()
+		rgb = tuple(max(0, min(255, round(channel * 255))) for channel in color)
+		key = (text, size, rgb)
+		cached = self._overlay_textures.get(key)
+		if cached is None:
+			surface = pygame.font.Font(None, size).render(text, True, rgb)
+			width, height = surface.get_size()
+			texture = int(GL.glGenTextures(1))
+			GL.glBindTexture(GL.GL_TEXTURE_2D, texture)
+			GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+			GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+			GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
+			GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
+			GL.glTexImage2D(
+				GL.GL_TEXTURE_2D,
+				0,
+				GL.GL_RGBA,
+				width,
+				height,
+				0,
+				GL.GL_RGBA,
+				GL.GL_UNSIGNED_BYTE,
+				pygame.image.tostring(surface, "RGBA", True),
+			)
+			cached = (texture, width, height)
+			self._overlay_textures[key] = cached
+		texture, width, height = cached
+		left = x - width / 2 if align == "center" else x - width if align == "right" else x
+		top = y
+		GL.glEnable(GL.GL_TEXTURE_2D)
+		GL.glBindTexture(GL.GL_TEXTURE_2D, texture)
+		GL.glColor4f(1.0, 1.0, 1.0, 1.0)
+		GL.glBegin(GL.GL_QUADS)
+		GL.glTexCoord2f(0.0, 1.0)
+		GL.glVertex2f(left, top)
+		GL.glTexCoord2f(1.0, 1.0)
+		GL.glVertex2f(left + width, top)
+		GL.glTexCoord2f(1.0, 0.0)
+		GL.glVertex2f(left + width, top + height)
+		GL.glTexCoord2f(0.0, 0.0)
+		GL.glVertex2f(left, top + height)
+		GL.glEnd()
 
 	@staticmethod
 	def _camera_position(camera: CameraState) -> tuple[float, float, float]:
@@ -675,6 +804,8 @@ class Renderer:
 
 	def close(self) -> None:
 		"""Release textures while the owning OpenGL context is still active."""
-		if self._textures:
-			GL.glDeleteTextures(self._textures)
-			self._textures.clear()
+		textures = [*self._textures, *(texture for texture, _, _ in self._overlay_textures.values())]
+		if textures:
+			GL.glDeleteTextures(textures)
+		self._textures.clear()
+		self._overlay_textures.clear()

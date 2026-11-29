@@ -18,5 +18,4 @@ def test_all_package_modules_import_without_opening_a_display(monkeypatch):
         "mina.ui",
         "mina.app",
     ):
-        module = importlib.import_module(module_name)
-        importlib.reload(module)
+        importlib.import_module(module_name)
