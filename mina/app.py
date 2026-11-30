@@ -10,7 +10,7 @@ import pygame
 
 from mina.history import build_ranking, load_history, save_match
 from mina.model import Difficulty, GameState
-from mina.renderer import CameraState, Renderer
+from mina.renderer import CameraState, Renderer, screen_to_cell
 from mina.rules import play_turn, reachable_moves, start_game
 from mina.ui import UI, UIAction
 
@@ -75,11 +75,12 @@ def run() -> None:
 		game_names = [player.name for player in state.players]
 		game_difficulty = state.difficulty
 		saved_match = False
+		hovered_cell = None
 		rng = random.Random()
 		running = True
 
 		def apply_action(action: UIAction) -> None:
-			nonlocal state, history, ranking, game_names, game_difficulty, saved_match, running
+			nonlocal state, history, ranking, game_names, game_difficulty, saved_match, hovered_cell, running
 			if action.kind == "quit":
 				running = False
 			elif action.kind == "open_history":
@@ -92,6 +93,7 @@ def run() -> None:
 				game_difficulty = payload["difficulty"]
 				state = start_game(game_names, game_difficulty)
 				saved_match = False
+				hovered_cell = None
 				camera.yaw, camera.pitch, camera.distance = 42.0, 39.0, 14.0
 				ui.set_reachable_moves(reachable_moves(state))
 			elif action.kind == "choose_destination":
@@ -99,6 +101,7 @@ def run() -> None:
 				if destination not in reachable_moves(state):
 					return
 				play_turn(state, destination, rng)
+				hovered_cell = None
 				if state.finished:
 					ui.screen = "game_over"
 					if not saved_match:
@@ -115,9 +118,11 @@ def run() -> None:
 			elif action.kind == "restart":
 				state = start_game(game_names, game_difficulty)
 				saved_match = False
+				hovered_cell = None
 				camera.yaw, camera.pitch, camera.distance = 42.0, 39.0, 14.0
 				ui.set_reachable_moves(reachable_moves(state))
 			elif action.kind == "return_to_menu":
+				hovered_cell = None
 				ui.set_reachable_moves(set())
 
 		while running:
@@ -136,10 +141,18 @@ def run() -> None:
 					apply_action(action)
 				elif ui.screen == "game":
 					destination = renderer.handle_event(event, camera)
+					if event.type == pygame.MOUSEMOTION:
+						picked = screen_to_cell(*event.pos, camera)
+						hovered_cell = picked if picked in ui.reachable_moves else None
 					if destination is not None and destination in reachable_moves(state):
 						apply_action(UIAction("choose_destination", destination))
 				ui.set_reachable_moves(reachable_moves(state) if ui.screen == "game" else set())
 
+			if hasattr(renderer, "set_board_highlights"):
+				renderer.set_board_highlights(
+					ui.reachable_moves if ui.screen == "game" else set(),
+					hovered_cell if ui.screen == "game" else None,
+				)
 			renderer.render(
 				state,
 				camera,

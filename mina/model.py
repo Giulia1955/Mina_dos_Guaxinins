@@ -49,6 +49,15 @@ class Player:
 	score: int = 0
 
 
+@dataclass(frozen=True)
+class MoveNotification:
+	player_name: str
+	player_color: RGBColor
+	title: str
+	detail: str = ""
+	kind: str = "info"
+
+
 @dataclass
 class GameState:
 	players: list[Player]
@@ -58,6 +67,7 @@ class GameState:
 	turn_count: int = 0
 	finished: bool = False
 	event_message: str = ""
+	notifications: list[MoveNotification] = field(default_factory=list)
 
 	@property
 	def discovered_count(self) -> int:
@@ -71,3 +81,4 @@ class MoveResult:
 	message: str
 	score_delta: int
 	finished: bool
+	notification: MoveNotification | None = None

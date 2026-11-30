@@ -1,8 +1,8 @@
 import pygame
 
 from mina.history import load_history
-from mina.model import Difficulty
-from mina.rules import start_game
+from mina.model import Cell, CellKind, Difficulty, TrapKind
+from mina.rules import play_turn, start_game
 from mina.app import _build_match_record, _save_finished_match_once
 from mina.ui import UI, UIAction
 
@@ -164,3 +164,58 @@ def test_completed_match_history_is_saved_only_once(tmp_path) -> None:
 	records, warning = load_history(path)
 	assert warning is None
 	assert len(records) == 1
+
+
+class _RecordingRenderer:
+	def __init__(self) -> None:
+		self.texts: list[str] = []
+		self.panels: list[tuple[tuple[int, int, int, int], tuple[float, float, float, float]]] = []
+
+	def begin_overlay(self) -> None:
+		return None
+
+	def end_overlay(self) -> None:
+		return None
+
+	def draw_panel(self, rect, color) -> None:
+		self.panels.append((rect, color))
+
+	def draw_button(self, label, rect, selected=False, disabled=False) -> None:
+		self.texts.append(label)
+
+	def draw_text(self, text, x, y, size, color, align="left") -> None:
+		self.texts.append(text)
+
+
+def test_hud_displays_toast_and_recent_portuguese_notifications(monkeypatch) -> None:
+	import random
+
+	state = start_game(["Luna", "Sol"], Difficulty.EASY, random.Random(3))
+	state.board[(0, 0)] = Cell(CellKind.DIAMOND, 4)
+	state.board[(0, 7)] = Cell(CellKind.TRAP, TrapKind.GIANT_RACCOON)
+
+	now = [100.0]
+	monkeypatch.setattr("mina.ui.time.monotonic", lambda: now[0])
+
+	ui = UI(800, 600)
+	ui.screen = "game"
+	ui.set_reachable_moves({(0, 0)})
+
+	play_turn(state, (0, 0), random.Random(1))
+	renderer = _RecordingRenderer()
+	ui.draw(renderer, state, [], [])
+	assert "4 quilates encontrados!" in renderer.texts
+
+	now[0] = 101.0
+	play_turn(state, (0, 7), random.Random(1))
+	renderer = _RecordingRenderer()
+	ui.draw(renderer, state, [], [])
+	assert "Guaxinins encontrados!" in renderer.texts
+	assert any("4 quilates encontrados!" in text for text in renderer.texts)
+
+	# After 5 seconds without a new move, toast disappears while recent log stays visible.
+	now[0] = 106.0
+	renderer = _RecordingRenderer()
+	ui.draw(renderer, state, [], [])
+	assert "Guaxinins encontrados!" not in renderer.texts
+	assert any("Guaxinins encontrados!" in text for text in renderer.texts)

@@ -342,3 +342,46 @@ def test_last_active_cell_finishes_and_reports_winner_or_tie(
     assert state.discovered_count == 60
     assert expected_result in result.message.casefold()
     assert state.event_message == result.message
+    assert state.notifications[-1].kind == "finish"
+    assert state.notifications[-1].title == "Fim da exploração!"
+
+
+@pytest.mark.parametrize(
+    "cell_factory, expected_title, expected_kind",
+    [
+        (lambda: model.Cell(model.CellKind.DIAMOND, 4), "4 quilates encontrados!", "diamond"),
+        (lambda: model.Cell(model.CellKind.DIAMOND, 1), "1 quilate encontrado!", "diamond"),
+        (lambda: model.Cell(model.CellKind.CLUE), "Dica encontrada! (+3 quilates)", "clue"),
+        (lambda: model.Cell(model.CellKind.LANTERN), "Lamparina encontrada!", "lantern"),
+        (lambda: model.Cell(model.CellKind.TRAP, model.TrapKind.THIEF), "Guaxinins encontrados!", "raccoon"),
+        (lambda: model.Cell(model.CellKind.TRAP, model.TrapKind.GIANT_RACCOON), "Guaxinins encontrados!", "raccoon"),
+        (lambda: model.Cell(model.CellKind.TRAP, model.TrapKind.WEB), "Teia encontrada!", "trap"),
+        (lambda: model.Cell(model.CellKind.TRAP, model.TrapKind.LAVA), "Lava encontrada!", "trap"),
+        (lambda: model.Cell(model.CellKind.EMPTY), "Casa vazia explorada", "empty"),
+    ],
+)
+def test_play_turn_emits_portuguese_move_notifications(
+    cell_factory, expected_title: str, expected_kind: str
+) -> None:
+    state = _empty_game()
+    state.players[0].score = 10
+    state.players[0].carried_diamonds = [4, 6]
+    state.board[(0, 0)] = cell_factory()
+
+    result = rules.play_turn(state, (0, 0), random.Random(5))
+
+    assert result.notification is not None
+    assert result.notification.title == expected_title
+    assert result.notification.kind == expected_kind
+    assert state.notifications[-1] == result.notification
+
+
+def test_web_skip_records_skipped_player_notification() -> None:
+    state = _empty_game()
+    state.board[(0, 0)] = model.Cell(model.CellKind.TRAP, model.TrapKind.WEB)
+
+    rules.play_turn(state, (0, 0), random.Random(1))
+    rules.play_turn(state, (0, 7), random.Random(1))
+
+    assert state.notifications[-1].kind == "trap"
+    assert state.notifications[-1].title == "Player 1 perdeu a vez na teia!"

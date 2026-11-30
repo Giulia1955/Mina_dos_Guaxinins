@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
 
 import pygame
 
-from mina.model import Coordinate, Difficulty, GameState
+from mina.model import Coordinate, Difficulty, GameState, MoveNotification
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,8 @@ class UI:
 		self.validation_message = ""
 		self.reachable_moves: set[Coordinate] = set()
 		self.selected_cell: Coordinate | None = None
+		self._seen_notifications = 0
+		self._toast_started_at = 0.0
 
 	def resize(self, width: int, height: int) -> None:
 		self.width = max(1, width)
@@ -137,7 +140,7 @@ class UI:
 				self.screen = "menu"
 				return UIAction("return_to_menu")
 		elif self.screen == "game":
-			if self._inside(x, y, (self.width - 126, 14, 108, 38)):
+			if self._inside(x, y, (self.width - 134, 14, 120, 42)):
 				self.screen = "paused"
 				return UIAction("pause")
 		elif self.screen == "paused":
@@ -187,6 +190,8 @@ class UI:
 		self.validation_message = ""
 		self.names = names
 		self.screen = "game"
+		self._seen_notifications = 0
+		self._toast_started_at = 0.0
 		return UIAction(
 			"start_game",
 			{"names": list(names), "difficulty": self.difficulty},
@@ -247,86 +252,255 @@ class UI:
 			renderer.end_overlay()
 
 	def _draw_menu(self, renderer) -> None:
-		panel = self._centered_rect(self.width // 2, self.height // 2, 430, 390)
+		panel = self._centered_rect(self.width // 2, self.height // 2, 470, 410)
 		renderer.draw_panel(panel, (0.025, 0.045, 0.09, 0.9))
-		renderer.draw_text("MINA MÁGICA", self.width // 2, 155, 40, (0.72, 0.9, 1.0), align="center")
-		renderer.draw_text("Explore a caverna. Encontre os tesouros.", self.width // 2, 195, 16, (0.76, 0.81, 0.9), align="center")
+		renderer.draw_text("MINA MÁGICA", self.width // 2, 145, 54, (0.72, 0.9, 1.0), align="center")
+		renderer.draw_text("Explore a caverna. Encontre os tesouros.", self.width // 2, 195, 23, (0.76, 0.81, 0.9), align="center")
 		for label, center_y in (("Nova partida", self.height * 0.42), ("Histórico / Ranking", self.height * 0.52), ("Sair", self.height * 0.62)):
-			renderer.draw_button(label, self._centered_rect(self.width // 2, center_y, 280, 46))
+			renderer.draw_button(label, self._centered_rect(self.width // 2, center_y, 300, 48))
 
 	def _draw_setup(self, renderer) -> None:
-		renderer.draw_panel(self._centered_rect(self.width // 2, self.height // 2, 500, 570), (0.025, 0.045, 0.09, 0.94))
-		renderer.draw_text("NOVA PARTIDA", self.width // 2, 35, 29, (0.72, 0.9, 1.0), align="center")
-		renderer.draw_text("Quantidade de jogadores", self.width // 2, 171, 15, (0.82, 0.86, 0.94), align="center")
+		renderer.draw_panel(self._centered_rect(self.width // 2, self.height // 2, 540, 580), (0.025, 0.045, 0.09, 0.94))
+		renderer.draw_text("NOVA PARTIDA", self.width // 2, 30, 40, (0.72, 0.9, 1.0), align="center")
+		renderer.draw_text("Quantidade de jogadores", self.width // 2, 162, 22, (0.82, 0.86, 0.94), align="center")
 		for count, center_x in zip((2, 3, 4), self._count_centers(), strict=True):
-			renderer.draw_button(str(count), self._centered_rect(center_x, 205, 76, 38), selected=count == self.player_count)
+			renderer.draw_button(str(count), self._centered_rect(center_x, 205, 76, 40), selected=count == self.player_count)
 		for index, center_y in enumerate(self._name_centers()):
 			value = self.names[index] or f"Nome do jogador {index + 1}"
-			renderer.draw_button(value, self._centered_rect(self.width // 2, center_y, 340, 36), selected=index == self.focused_name)
-		renderer.draw_text("Dificuldade", self.width // 2, 388, 15, (0.82, 0.86, 0.94), align="center")
+			renderer.draw_button(value, self._centered_rect(self.width // 2, center_y, 370, 36), selected=index == self.focused_name)
+		renderer.draw_text("Dificuldade", self.width // 2, 378, 22, (0.82, 0.86, 0.94), align="center")
 		for difficulty, center_x, label in zip(
 			(Difficulty.EASY, Difficulty.MEDIUM, Difficulty.HARD),
 			self._difficulty_centers(),
 			("Fácil", "Média", "Difícil"),
 			strict=True,
 		):
-			renderer.draw_button(label, self._centered_rect(center_x, 420, 108, 38), selected=difficulty is self.difficulty)
+			renderer.draw_button(label, self._centered_rect(center_x, 420, 108, 40), selected=difficulty is self.difficulty)
 		if self.validation_message:
-			renderer.draw_text(self.validation_message, self.width // 2, 465, 14, (1.0, 0.52, 0.48), align="center")
-		renderer.draw_button("Começar", self._centered_rect(self.width // 2, 520, 230, 46), selected=True)
-		renderer.draw_button("Voltar", self._centered_rect(self.width // 2, 574, 180, 34))
+			renderer.draw_text(self.validation_message, self.width // 2, 460, 20, (1.0, 0.52, 0.48), align="center")
+		renderer.draw_button("Começar", self._centered_rect(self.width // 2, 520, 240, 48), selected=True)
+		renderer.draw_button("Voltar", self._centered_rect(self.width // 2, 574, 190, 36))
+
+	@staticmethod
+	def _notification_color(kind: str) -> tuple[float, float, float]:
+		return {
+			"diamond": (0.24, 0.94, 1.0),
+			"clue": (0.88, 0.62, 1.0),
+			"lantern": (1.0, 0.76, 0.28),
+			"raccoon": (1.0, 0.48, 0.28),
+			"trap": (1.0, 0.36, 0.38),
+			"finish": (1.0, 0.85, 0.38),
+			"empty": (0.76, 0.84, 0.94),
+		}.get(kind, (0.88, 0.91, 0.96))
+
+	def _sync_notification_timer(self, state: GameState, now: float | None = None) -> float:
+		current_time = time.monotonic() if now is None else now
+		count = len(state.notifications)
+		if count > self._seen_notifications:
+			self._seen_notifications = count
+			self._toast_started_at = current_time
+		elif count < self._seen_notifications:
+			self._seen_notifications = count
+			self._toast_started_at = 0.0
+		return current_time
+
+	@staticmethod
+	def _active_toast_content(state: GameState) -> tuple[str, str, str] | None:
+		if not state.notifications:
+			return None
+		latest = state.notifications[-1]
+		if (
+			len(state.notifications) >= 2
+			and latest.kind == "trap"
+			and "perdeu a vez na teia" in latest.title
+		):
+			primary = state.notifications[-2]
+			detail = f"{primary.detail} · {latest.title}"
+			return primary.title, detail, primary.kind
+		return latest.title, latest.detail, latest.kind
+
+	def _draw_notification_toast(self, renderer, state: GameState, now: float) -> None:
+		if not state.notifications or self._toast_started_at <= 0.0:
+			return
+		elapsed = now - self._toast_started_at
+		toast_duration = 4.5
+		if elapsed < 0.0 or elapsed >= toast_duration:
+			return
+		content = self._active_toast_content(state)
+		if content is None:
+			return
+		title, detail, kind = content
+		fade = 1.0 if elapsed < 3.6 else max(0.0, (toast_duration - elapsed) / 0.9)
+		accent = self._notification_color(kind)
+		left_edge = 360
+		if self.width >= 980:
+			right_edge = self.width - 148
+			toast_top = 14
+		else:
+			right_edge = self.width - 16
+			toast_top = 66
+		toast_width = min(480, max(280, right_edge - left_edge))
+		toast_left = left_edge + (right_edge - left_edge - toast_width) // 2
+		toast_height = 76
+		renderer.draw_panel((toast_left, toast_top, toast_width, toast_height), (0.03, 0.05, 0.11, 0.92 * fade))
+		renderer.draw_panel((toast_left, toast_top, 6, toast_height), (*accent, 0.95 * fade))
+		renderer.draw_panel((toast_left, toast_top, toast_width, 2), (*accent, 0.65 * fade))
+		max_detail_chars = max(28, (toast_width - 28) // 8)
+		renderer.draw_text(
+			title[:34],
+			toast_left + toast_width // 2,
+			toast_top + 12,
+			28,
+			accent,
+			align="center",
+		)
+		if detail:
+			renderer.draw_text(
+				detail[:max_detail_chars],
+				toast_left + toast_width // 2,
+				toast_top + 44,
+				19,
+				(0.90, 0.94, 0.99),
+				align="center",
+			)
+
+	@staticmethod
+	def _format_log_line(notification: MoveNotification) -> str:
+		if notification.detail:
+			return f"• {notification.title} — {notification.detail}"
+		return f"• {notification.title}"
 
 	def _draw_hud(self, renderer, state: GameState) -> None:
 		if not state.players:
 			return
+		now = self._sync_notification_timer(state)
 		active = state.players[state.current_player_index]
-		renderer.draw_panel((14, 14, 278, 158), (0.025, 0.045, 0.09, 0.88))
-		renderer.draw_text(f"Vez de {active.name}", 28, 27, 21, active.color)
-		renderer.draw_text(f"Progresso: {state.discovered_count}/60 casas", 28, 56, 15, (0.85, 0.89, 0.96))
-		renderer.draw_text(f"Turnos: {state.turn_count}", 28, 80, 14, (0.72, 0.78, 0.88))
+		panel_height = 104 + len(state.players) * 25
+		renderer.draw_panel((14, 14, 336, panel_height), (0.025, 0.045, 0.09, 0.88))
+		renderer.draw_text(f"Vez de {active.name}", 28, 24, 28, active.color)
+		renderer.draw_text(
+			f"Progresso: {state.discovered_count}/60 casas  ·  Turnos: {state.turn_count}",
+			28,
+			56,
+			20,
+			(0.87, 0.91, 0.97),
+		)
 		for index, player in enumerate(sorted(state.players, key=lambda item: (-item.score, item.player_id))):
-			renderer.draw_text(f"{index + 1}. {player.name}: {player.score} quilates", 28, 104 + index * 19, 13, player.color)
-		renderer.draw_button("Pausar", (self.width - 126, 14, 108, 38))
-		message = state.event_message or "Escolha uma casa adjacente para explorar."
-		renderer.draw_panel((14, self.height - 94, min(self.width - 28, 500), 78), (0.025, 0.045, 0.09, 0.82))
-		renderer.draw_text(message[:72], 28, self.height - 80, 14, (0.98, 0.83, 0.53))
+			extras = []
+			if player.lanterns > 0:
+				extras.append(f"L:{player.lanterns}")
+			if player.skip_turns > 0:
+				extras.append("Teia")
+			suffix = f" [{' '.join(extras)}]" if extras else ""
+			renderer.draw_text(
+				f"{index + 1}. {player.name}: {player.score} quilates{suffix}",
+				28,
+				84 + index * 25,
+				20,
+				player.color,
+			)
+		renderer.draw_button("Pausar", (self.width - 134, 14, 120, 42))
+		self._draw_notification_toast(renderer, state, now)
+
+		recent = state.notifications[-3:]
+		log_lines = len(recent) if recent else 1
+		panel_width = min(self.width - 28, 760)
+		bottom_height = 76 + log_lines * 24
+		bottom_top = self.height - bottom_height - 14
+		renderer.draw_panel((14, bottom_top, panel_width, bottom_height), (0.025, 0.045, 0.09, 0.86))
+		if recent:
+			for idx, item in enumerate(reversed(recent)):
+				color = self._notification_color(item.kind)
+				renderer.draw_text(
+					self._format_log_line(item)[:72],
+					28,
+					bottom_top + 12 + idx * 24,
+					20,
+					color,
+				)
+		else:
+			renderer.draw_text(
+				"Escolha uma casa iluminada para começar a explorar.",
+				28,
+				bottom_top + 12,
+				20,
+				(0.98, 0.83, 0.53),
+			)
+
 		moves = sorted(self.reachable_moves)
-		destinations = ", ".join(f"({row + 1},{column + 1})" for row, column in moves[:8]) or "nenhuma"
-		if len(moves) > 8:
-			destinations += f" e mais {len(moves) - 8}"
-		renderer.draw_text(f"Destinos: {destinations}", 28, self.height - 56, 12, (0.78, 0.83, 0.91))
-		renderer.draw_text("Setas + Enter: escolher  |  Arrastar: câmera  |  Roda: zoom  |  Esc: pausar", 28, self.height - 34, 12, (0.68, 0.74, 0.84))
+		destinations = ", ".join(f"({row + 1},{column + 1})" for row, column in moves[:7]) or "nenhuma"
+		if len(moves) > 7:
+			destinations += f" (+{len(moves) - 7})"
+		selected_label = (
+			f"Alvo ({self.selected_cell[0] + 1},{self.selected_cell[1] + 1})  ·  "
+			if self.selected_cell is not None
+			else ""
+		)
+		info_y = bottom_top + 18 + log_lines * 24
+		renderer.draw_text(
+			f"{selected_label}Destinos: {destinations}",
+			28,
+			info_y,
+			19,
+			(0.80, 0.86, 0.94),
+		)
+		renderer.draw_text(
+			"Clique na casa ou Setas + Enter: explorar  |  Arrastar: câmera  |  Roda: zoom  |  Esc: pausar",
+			28,
+			info_y + 24,
+			17,
+			(0.70, 0.77, 0.87),
+		)
 
 	def _draw_paused(self, renderer) -> None:
-		renderer.draw_panel(self._centered_rect(self.width // 2, self.height // 2, 390, 310), (0.025, 0.045, 0.09, 0.96))
-		renderer.draw_text("JOGO PAUSADO", self.width // 2, 190, 30, (0.72, 0.9, 1.0), align="center")
+		renderer.draw_panel(self._centered_rect(self.width // 2, self.height // 2, 420, 320), (0.025, 0.045, 0.09, 0.96))
+		renderer.draw_text("JOGO PAUSADO", self.width // 2, 182, 40, (0.72, 0.9, 1.0), align="center")
 		for label, center_y in (("Continuar", 260), ("Reiniciar", 320), ("Voltar ao menu", 380)):
-			renderer.draw_button(label, self._centered_rect(self.width // 2, center_y, 250, 46))
+			renderer.draw_button(label, self._centered_rect(self.width // 2, center_y, 260, 48))
 
 	def _draw_game_over(self, renderer, state: GameState) -> None:
 		winners = self._winners(state)
 		title = "Empate!" if len(winners) != 1 else f"Vitória de {winners[0].name}!"
-		renderer.draw_panel(self._centered_rect(self.width // 2, self.height // 2, 500, 430), (0.025, 0.045, 0.09, 0.96))
-		renderer.draw_text(title, self.width // 2, 145, 30, (1.0, 0.82, 0.42), align="center")
-		renderer.draw_text("Resultado final", self.width // 2, 193, 18, (0.82, 0.87, 0.95), align="center")
+		renderer.draw_panel(self._centered_rect(self.width // 2, self.height // 2, 540, 450), (0.025, 0.045, 0.09, 0.96))
+		renderer.draw_text(title, self.width // 2, 134, 40, (1.0, 0.82, 0.42), align="center")
+		renderer.draw_text("Resultado final", self.width // 2, 188, 24, (0.82, 0.87, 0.95), align="center")
 		for index, player in enumerate(sorted(state.players, key=lambda item: (-item.score, item.player_id))):
-			renderer.draw_text(f"{index + 1}. {player.name} — {player.score} quilates", self.width // 2, 230 + index * 28, 17, player.color, align="center")
-		renderer.draw_button("Jogar novamente", self._centered_rect(self.width * 0.39, 520, 220, 46))
-		renderer.draw_button("Voltar ao menu", self._centered_rect(self.width * 0.66, 520, 220, 46))
+			renderer.draw_text(f"{index + 1}. {player.name} — {player.score} quilates", self.width // 2, 224 + index * 30, 24, player.color, align="center")
+		last_move = next((item for item in reversed(state.notifications) if item.kind != "finish"), None)
+		if last_move is not None:
+			renderer.draw_text(
+				f"Última jogada: {last_move.title}"[:52],
+				self.width // 2,
+				360,
+				21,
+				self._notification_color(last_move.kind),
+				align="center",
+			)
+			if last_move.detail:
+				renderer.draw_text(
+					last_move.detail[:58],
+					self.width // 2,
+					390,
+					18,
+					(0.80, 0.85, 0.94),
+					align="center",
+				)
+		renderer.draw_button("Jogar novamente", self._centered_rect(self.width * 0.39, 520, 230, 48))
+		renderer.draw_button("Voltar ao menu", self._centered_rect(self.width * 0.66, 520, 230, 48))
 
 	def _draw_history(self, renderer, history: list[dict], ranking: list[dict]) -> None:
-		renderer.draw_panel(self._centered_rect(self.width // 2, self.height // 2, min(self.width - 28, 680), min(self.height - 34, 530)), (0.025, 0.045, 0.09, 0.94))
-		renderer.draw_text("HISTÓRICO / RANKING", self.width // 2, 55, 28, (0.72, 0.9, 1.0), align="center")
-		renderer.draw_text("Ranking acumulado", 95, 105, 18, (1.0, 0.82, 0.42))
-		for index, entry in enumerate(ranking[:7]):
-			renderer.draw_text(f"{index + 1}. {entry['name']}  ·  {entry['wins']} vitórias  ·  {entry['total_score']} quilates", 95, 138 + index * 24, 14, (0.85, 0.89, 0.96))
-		renderer.draw_text("Partidas recentes", 95, 330, 18, (1.0, 0.82, 0.42))
-		for index, match in enumerate(reversed(history[-6:])):
+		renderer.draw_panel(self._centered_rect(self.width // 2, self.height // 2, min(self.width - 24, 720), min(self.height - 24, 548)), (0.025, 0.045, 0.09, 0.94))
+		renderer.draw_text("HISTÓRICO / RANKING", self.width // 2, 46, 38, (0.72, 0.9, 1.0), align="center")
+		renderer.draw_text("Ranking acumulado", 78, 96, 24, (1.0, 0.82, 0.42))
+		for index, entry in enumerate(ranking[:6]):
+			renderer.draw_text(f"{index + 1}. {entry['name']}  ·  {entry['wins']} vitórias  ·  {entry['total_score']} quilates", 78, 128 + index * 27, 20, (0.85, 0.89, 0.96))
+		renderer.draw_text("Partidas recentes", 78, 312, 24, (1.0, 0.82, 0.42))
+		for index, match in enumerate(reversed(history[-5:])):
 			results = ", ".join(f"{result['name']} ({result['score']})" for result in match.get("results", []))
-			renderer.draw_text(f"{match.get('timestamp', '')[:10]} · {results}"[:78], 95, 362 + index * 23, 12, (0.78, 0.83, 0.91))
+			renderer.draw_text(f"{match.get('timestamp', '')[:10]} · {results}"[:66], 78, 344 + index * 25, 18, (0.78, 0.83, 0.91))
 		if not history:
-			renderer.draw_text("Ainda não há partidas registradas.", 95, 362, 14, (0.78, 0.83, 0.91))
-		renderer.draw_button("Voltar", self._centered_rect(self.width // 2, self.height - 42, 190, 38))
+			renderer.draw_text("Ainda não há partidas registradas.", 78, 344, 20, (0.78, 0.83, 0.91))
+		renderer.draw_button("Voltar", self._centered_rect(self.width // 2, self.height - 42, 200, 40))
 
 	@staticmethod
 	def _winners(state: GameState):

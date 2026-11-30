@@ -8,6 +8,7 @@ from mina.model import (
 	Coordinate,
 	Difficulty,
 	GameState,
+	MoveNotification,
 	MoveResult,
 	Player,
 	TrapKind,
@@ -195,19 +196,51 @@ def reachable_moves(state: GameState) -> set[Coordinate]:
 
 def _apply_trap(
 	player: Player, trap: TrapKind, rng: random.Random
-) -> str:
+) -> tuple[str, MoveNotification]:
 	if trap is TrapKind.THIEF:
 		percentage = rng.randint(10, 50)
 		loss = player.score * percentage // 100
 		player.score -= loss
-		return f"The thief steals {percentage}% ({loss} carats)."
+		detail = (
+			f"{player.name} encontrou um guaxinim ladrão (-{percentage}%, -{loss} quilates)"
+			if loss > 0
+			else f"{player.name} encontrou um guaxinim ladrão (sem quilates para perder)"
+		)
+		return (
+			f"The thief steals {percentage}% ({loss} carats).",
+			MoveNotification(
+				player_name=player.name,
+				player_color=player.color,
+				title="Guaxinins encontrados!",
+				detail=detail,
+				kind="raccoon",
+			),
+		)
 	if trap is TrapKind.WEB:
 		player.skip_turns += 1
-		return "A web catches you; you will lose your next turn."
+		return (
+			"A web catches you; you will lose your next turn.",
+			MoveNotification(
+				player_name=player.name,
+				player_color=player.color,
+				title="Teia encontrada!",
+				detail=f"{player.name} ficou preso e perderá a próxima jogada",
+				kind="trap",
+			),
+		)
 	if trap is TrapKind.LAVA:
 		player.score = 0
 		player.carried_diamonds.clear()
-		return "Lava melts your carried diamonds and resets your score."
+		return (
+			"Lava melts your carried diamonds and resets your score.",
+			MoveNotification(
+				player_name=player.name,
+				player_color=player.color,
+				title="Lava encontrada!",
+				detail=f"{player.name} perdeu os diamantes e zerou a pontuação",
+				kind="trap",
+			),
+		)
 
 	units: list[tuple[str, int | None]] = [
 		("diamond", index) for index in range(len(player.carried_diamonds))
@@ -231,9 +264,21 @@ def _apply_trap(
 	]
 	player.lanterns -= removed_lantern_count
 	player.score = max(0, player.score - removed_diamond_value)
+	detail = (
+		f"{player.name} enfrentou o guaxinim gigante: -{removed_count} item(ns) (-{removed_diamond_value} quilates)"
+		if removed_count > 0
+		else f"{player.name} enfrentou o guaxinim gigante sem itens para perder"
+	)
 	return (
 		f"The giant raccoon takes {removed_count} carried item(s), "
-		f"including {removed_diamond_value} carats."
+		f"including {removed_diamond_value} carats.",
+		MoveNotification(
+			player_name=player.name,
+			player_color=player.color,
+			title="Guaxinins encontrados!",
+			detail=detail,
+			kind="raccoon",
+		),
 	)
 
 
@@ -243,6 +288,14 @@ def _finish_message(state: GameState) -> str:
 	if len(winners) > 1:
 		return f"Tie: {', '.join(winners)} finish with {best_score} carats."
 	return f"Winner: {winners[0]} with {best_score} carats."
+
+
+def _finish_detail_pt(state: GameState) -> str:
+	best_score = max(player.score for player in state.players)
+	winners = [player.name for player in state.players if player.score == best_score]
+	if len(winners) > 1:
+		return f"Empate entre {', '.join(winners)} com {best_score} quilates!"
+	return f"Vitória de {winners[0]} com {best_score} quilates!"
 
 
 def play_turn(
@@ -270,17 +323,52 @@ def play_turn(
 		player.carried_diamonds.append(cell.payload)
 		player.score += cell.payload
 		message = f"A diamond worth {cell.payload} carats!"
+		carat_title = (
+			"1 quilate encontrado!"
+			if cell.payload == 1
+			else f"{cell.payload} quilates encontrados!"
+		)
+		carat_word = "quilate" if cell.payload == 1 else "quilates"
+		notification = MoveNotification(
+			player_name=player.name,
+			player_color=player.color,
+			title=carat_title,
+			detail=f"{player.name} coletou um diamante (+{cell.payload} {carat_word})",
+			kind="diamond",
+		)
 	elif cell.kind is CellKind.CLUE:
 		player.score += 3
 		message = "A clue points to a nearby diamond (+3 carats)."
+		notification = MoveNotification(
+			player_name=player.name,
+			player_color=player.color,
+			title="Dica encontrada! (+3 quilates)",
+			detail=f"{player.name} descobriu uma pista de diamante próximo",
+			kind="clue",
+		)
 	elif cell.kind is CellKind.LANTERN:
 		player.lanterns += 1
 		message = "You found a lantern."
+		notification = MoveNotification(
+			player_name=player.name,
+			player_color=player.color,
+			title="Lamparina encontrada!",
+			detail=f"{player.name} iluminou as casas ao redor",
+			kind="lantern",
+		)
 	elif cell.kind is CellKind.TRAP and isinstance(cell.payload, TrapKind):
-		message = _apply_trap(player, cell.payload, generator)
+		message, notification = _apply_trap(player, cell.payload, generator)
 	else:
 		message = "The cell is empty."
+		notification = MoveNotification(
+			player_name=player.name,
+			player_color=player.color,
+			title="Casa vazia explorada",
+			detail=f"{player.name} avançou para ({destination[0] + 1}, {destination[1] + 1})",
+			kind="empty",
+		)
 
+	state.notifications.append(notification)
 	state.turn_count += 1
 	state.current_player_index = (state.current_player_index + 1) % len(state.players)
 	active_cell_count = sum(
@@ -293,22 +381,41 @@ def play_turn(
 	state.finished = visited_active_count >= active_cell_count
 
 	if not state.finished:
-		skipped_players: list[str] = []
+		skipped_players: list[Player] = []
 		while state.players[state.current_player_index].skip_turns > 0:
 			skipped = state.players[state.current_player_index]
 			skipped.skip_turns -= 1
 			state.turn_count += 1
-			skipped_players.append(skipped.name)
+			skipped_players.append(skipped)
 			state.current_player_index = (
 				state.current_player_index + 1
 			) % len(state.players)
 		if skipped_players:
 			message += " " + " ".join(
-				f"{name} loses a turn to the web." for name in skipped_players
+				f"{skipped.name} loses a turn to the web." for skipped in skipped_players
 			)
+			for skipped in skipped_players:
+				state.notifications.append(
+					MoveNotification(
+						player_name=skipped.name,
+						player_color=skipped.color,
+						title=f"{skipped.name} perdeu a vez na teia!",
+						detail="Armadilha de teia ativada na rodada anterior",
+						kind="trap",
+					)
+				)
 
 	if state.finished:
 		message += " " + _finish_message(state)
+		state.notifications.append(
+			MoveNotification(
+				player_name=player.name,
+				player_color=(1.0, 0.84, 0.42),
+				title="Fim da exploração!",
+				detail=_finish_detail_pt(state),
+				kind="finish",
+			)
+		)
 	state.event_message = message
 	return MoveResult(
 		player_id=player.player_id,
@@ -316,4 +423,5 @@ def play_turn(
 		message=message,
 		score_delta=player.score - score_before,
 		finished=state.finished,
+		notification=notification,
 	)

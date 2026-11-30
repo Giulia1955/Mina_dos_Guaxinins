@@ -14,6 +14,7 @@ def test_all_package_modules_import_without_opening_a_display(monkeypatch):
         "mina.model",
         "mina.rules",
         "mina.history",
+        "mina.textures",
         "mina.renderer",
         "mina.ui",
         "mina.app",
